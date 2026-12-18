@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Belt Hz</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<meta name="theme-color" content="#0d1110">
 <style>
   body{margin:0;background:#0d1110;color:#e8efec;font-family:system-ui,sans-serif;text-align:center;padding:24px 16px}
   h1{font-size:1rem;font-weight:500;color:#8fa39c;margin:0}
@@ -198,6 +201,7 @@ function reset(message) {
   if (!session) { $('hz').textContent = '--'; $('unit').textContent = 'Hz'; $('status').textContent = message; }
 }
 show();
+navigator.serviceWorker?.register('sw.js').catch(() => {});
 $('start').onclick = () => session ? pause() : start();
 $('undo').onclick = () => { readings.shift(); reset('Removed the last reading.'); };
 $('clear').onclick = () => {
