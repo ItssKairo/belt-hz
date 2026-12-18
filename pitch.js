@@ -48,4 +48,37 @@ function detectPitch(samples, rate, minHz = 30, maxHz = 500) {
   if (hz < minHz || hz > maxHz) return null;
   return { hz, clarity: 1 - b };
 }
-if (typeof module !== 'undefined') module.exports = detectPitch;
+// One number for a whole pluck. The twang at the start can read high or catch an
+// overtone, so look at several slices of the ring and trust the later ones.
+function readPluck(samples, rate, floor = 0) {
+  const size = Math.round(rate * 0.25), found = [];
+  const slice = at => {
+    const part = samples.subarray(at, at + size);
+    let sq = 0;
+    for (const v of part) sq += v * v;
+    if (Math.sqrt(sq / part.length) < Math.max(0.003, floor * 1.5)) return null; // died away
+    const r = detectPitch(part, rate, 30, 600);
+    return r && r.clarity > 0.7 ? r.hz : null;
+  };
+  for (let t = 0.12; Math.round(rate * t) + size <= samples.length; t += 0.08) {
+    const hz = slice(Math.round(rate * t));
+    if (hz) found.push(hz);
+  }
+  if (!found.length) return slice(Math.round(rate * 0.03)); // very short ring
+
+  // Group slices that agree within 3%.
+  const groups = [];
+  for (const hz of found) {
+    const g = groups.find(g => Math.abs(hz / g[0] - 1) < 0.03);
+    if (g) g.push(hz); else groups.push([hz]);
+  }
+  let best = groups.reduce((a, b) => b.length >= a.length ? b : a);
+  // If a note 2, 3 or 4 times lower also holds up, the higher one was an overtone.
+  for (const g of groups) {
+    const ratio = best[0] / g[0], n = Math.round(ratio);
+    if (g.length >= 2 && n >= 2 && n <= 4 && Math.abs(ratio / n - 1) < 0.04) best = g;
+  }
+  const sorted = [...best].sort((a, b) => a - b);
+  return sorted[sorted.length >> 1];
+}
+if (typeof module !== 'undefined') module.exports = { detectPitch, readPluck };

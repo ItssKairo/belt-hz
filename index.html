@@ -32,7 +32,7 @@
 <canvas id="graph" width="600" height="140"></canvas>
 <p><button id="start">Start</button><button id="clear" class="alt">Clear</button></p>
 <div id="list"></div>
-<script src="pitch.js?v=4"></script>
+<script src="pitch.js?v=5"></script>
 <script>
 const $ = id => document.getElementById(id);
 let readings = [], session = null, starting = false;
@@ -129,7 +129,7 @@ function listen(ctx, stream) {
   const source = ctx.createMediaStreamSource(stream);
   const node = ctx.createScriptProcessor(1024, 1, 1);
   const rate = ctx.sampleRate;
-  const skip = Math.round(rate * 0.03), want = Math.round(rate * 0.35);
+  const skip = Math.round(rate * 0.03), want = Math.round(rate * 1.1);
   session.node = node;
   // Ignore the first moment so the tap on the screen is not taken for a pluck.
   let floor = 0.005, buf = null, filled = 0, wait = rate * 0.3, since = 0;
@@ -150,7 +150,7 @@ function listen(ctx, stream) {
     if (wait > 0) { wait -= x.length; return; }
     if (!buf) {
       // A pluck is a sudden jump well above the room noise.
-      if (rms > Math.max(0.01, floor * 4)) { buf = new Float32Array(skip + want); filled = 0; }
+      if (rms > Math.max(0.01, floor * 4)) { buf = new Float32Array(skip + want); filled = 0; $('status').textContent = 'Heard it. Let it ring...'; }
       else floor = floor * 0.95 + rms * 0.05;
     }
     if (buf) {
@@ -158,11 +158,10 @@ function listen(ctx, stream) {
       buf.set(x.subarray(0, n), filled);
       filled += n;
       if (filled === buf.length) {
-        const r = detectPitch(buf.subarray(skip), rate, 30, 600);
+        const hz = readPluck(buf.subarray(skip), rate, floor);
         buf = null;
         wait = rate * 0.4;
-        // Only keep a clean note, so bumps and voices are less likely to count.
-        if (r && r.clarity > 0.7) captured(r.hz);
+        if (hz) captured(hz);
         else $('status').textContent = 'Unclear. Move closer and pluck again.';
       }
     }
