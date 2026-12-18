@@ -19,9 +19,6 @@
   canvas{width:100%;height:140px;margin-top:12px;background:#121917;border-radius:8px}
   button{font:inherit;font-size:1.1rem;border:0;border-radius:99px;padding:14px 32px;margin:8px 4px;background:#4dffa8;color:#05140c}
   button.alt{background:#1d2624;color:#e8efec}
-  label{display:block;color:#8fa39c;margin:8px}
-  input{width:1.2em;height:1.2em;vertical-align:-.2em;accent-color:#4dffa8}
-  #len{width:4.5em;height:auto;font:inherit;padding:8px;border:0;border-radius:8px;background:#1d2624;color:#e8efec;text-align:center}
   #list{font-size:1.2rem;color:#8fa39c;margin-top:16px;line-height:1.8;font-variant-numeric:tabular-nums}
 </style>
 </head>
@@ -33,34 +30,14 @@
 <p id="status">Tap Start and allow the microphone.</p>
 <div id="meter"><div id="level"></div></div>
 <canvas id="graph" width="600" height="140"></canvas>
-<p><button id="start">Start</button><button id="undo" class="alt">Remove last</button><button id="clear" class="alt">Clear</button></p>
-<label><input id="auto" type="checkbox" checked> Stop after each reading</label>
+<p><button id="start">Start</button><button id="clear" class="alt">Clear</button></p>
 <div id="list"></div>
-<label>Length plucked <input id="len" type="number" inputmode="numeric" placeholder="150"> mm (optional)</label>
-<p id="equal"></p>
-<script src="pitch.js?v=3"></script>
+<script src="pitch.js?v=4"></script>
 <script>
 const $ = id => document.getElementById(id);
 let readings = [], session = null, starting = false;
-try { $('auto').checked = localStorage.getItem('belt-auto') !== 'off'; } catch {}
-$('auto').onchange = () => { try { localStorage.setItem('belt-auto', $('auto').checked ? 'on' : 'off'); } catch {} };
-
-try {
-  readings = JSON.parse(localStorage.getItem('belt-readings') || '[]').filter(Number.isFinite).slice(0, 6);
-  $('len').value = localStorage.getItem('belt-len') || '';
-} catch {}
-
-// Same belt and tension: frequency times length stays the same.
-function equivalent() {
-  const mm = parseFloat($('len').value);
-  $('equal').textContent = readings.length && mm > 0
-    ? 'Same tension over 150 mm: about ' + (readings[0] * mm / 150).toFixed(0) + ' Hz' : '';
-}
-$('len').oninput = () => { try { localStorage.setItem('belt-len', $('len').value); } catch {} equivalent(); };
 
 function show() {
-  try { localStorage.setItem('belt-readings', JSON.stringify(readings)); } catch {}
-  equivalent();
   if (!readings.length) { $('pluck').textContent = 'Last pluck: --'; $('list').textContent = ''; return; }
   $('pluck').textContent = 'Last pluck: ' + readings[0].toFixed(1) + ' Hz';
   const s = [...readings].sort((a, b) => a - b), m = s.length >> 1;
@@ -143,11 +120,9 @@ function captured(hz) {
   readings = [hz, ...readings].slice(0, 6);
   show();
   navigator.vibrate?.(80);
-  if ($('auto').checked) {
-    stop('Measure again', 'Got it. The microphone is off.');
-    $('hz').textContent = hz.toFixed(1);
-    $('unit').textContent = 'Hz measured';
-  } else $('status').textContent = 'Got it. Pluck again to confirm.';
+  stop('Measure again', 'Got it. The microphone is off.');
+  $('hz').textContent = hz.toFixed(1);
+  $('unit').textContent = 'Hz measured';
 }
 
 function listen(ctx, stream) {
@@ -200,10 +175,8 @@ function reset(message) {
   show();
   if (!session) { $('hz').textContent = '--'; $('unit').textContent = 'Hz'; $('status').textContent = message; }
 }
-show();
 navigator.serviceWorker?.register('sw.js').catch(() => {});
 $('start').onclick = () => session ? pause() : start();
-$('undo').onclick = () => { readings.shift(); reset('Removed the last reading.'); };
 $('clear').onclick = () => {
   readings = []; history.length = 0;
   $('graph').getContext('2d').clearRect(0, 0, 600, 140);
