@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Belt Hz</title>
+<style>
+  body{margin:0;background:#0d1110;color:#e8efec;font-family:system-ui,sans-serif;text-align:center;padding:24px 16px}
+  h1{font-size:1rem;font-weight:500;color:#8fa39c;margin:0}
+  #hz{font-size:6.5rem;font-weight:700;color:#4dffa8;margin:32px 0 0;font-variant-numeric:tabular-nums}
+  #unit{color:#8fa39c}
+  #status{min-height:3em;margin:20px 0}
+  #meter{height:8px;background:#1d2624;border-radius:4px;overflow:hidden}
+  #level{height:100%;width:0;background:#4dffa8}
+  #pluck{font-size:2.2rem;font-weight:600;margin:0;min-height:1.4em}
+  canvas{width:100%;height:140px;margin-top:12px;background:#121917;border-radius:8px}
+  button{font:inherit;font-size:1.1rem;border:0;border-radius:99px;padding:14px 32px;margin:8px 4px;background:#4dffa8;color:#05140c}
+  button.alt{background:#1d2624;color:#e8efec}
+  #list{font-size:1.2rem;color:#8fa39c;margin-top:16px;line-height:1.8;font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<h1>Belt frequency</h1>
+<div id="hz">--</div>
+<div id="unit">Hz right now</div>
+<p id="pluck">Last pluck: --</p>
+<p id="status">Tap Start and allow the microphone.</p>
+<div id="meter"><div id="level"></div></div>
+<canvas id="graph" width="600" height="140"></canvas>
+<p><button id="start">Start</button><button id="clear" class="alt">Clear</button></p>
+<div id="list"></div>
+<script src="pitch.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let readings = [], running = false;
+
+function show() {
+  if (!readings.length) { $('pluck').textContent = 'Last pluck: --'; $('list').textContent = ''; return; }
+  $('pluck').textContent = 'Last pluck: ' + readings[0].toFixed(1) + ' Hz';
+  const s = [...readings].sort((a, b) => a - b), m = s.length >> 1;
+  const median = s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  $('list').textContent = 'Last plucks: ' + readings.map(r => r.toFixed(0)).join(', ') +
+    ' · middle value ' + median.toFixed(1) + ' Hz';
+}
+
+async function start() {
+  if (running) return;
+  running = true;
+  let ctx;
+  try {
+    // Phone voice processing would treat a pluck as noise and remove it, so switch it off.
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    });
+    ctx = new AudioContext();
+    await ctx.resume();
+    listen(ctx, stream);
+    $('start').hidden = true;
+    $('status').textContent = 'Listening. Pluck the belt.';
+    navigator.wakeLock?.request('screen').catch(() => {});
+  } catch (e) {
+    running = false;
+    ctx?.close();
+    $('status').textContent = 'Could not open the microphone: ' + e.message;
+  }
+}
+
+const history = [];
+
+// The live number: whatever pitch is in the last quarter second, or -- if there is no clear one.
+function live(samples, rate) {
+  const r = detectPitch(samples, rate, 30, 600);
+  $('hz').textContent = r ? r.hz.toFixed(1) : '--';
+  history.push(r ? r.hz : null);
+  if (history.length > 150) history.shift();
+  const c = $('graph').getContext('2d'), w = 600, h = 140;
+  const top = Math.max(200, ...history) * 1.15;
+  c.clearRect(0, 0, w, h);
+  c.fillStyle = '#4dffa8';
+  history.forEach((f, i) => { if (f) c.fillRect(i * 4, h - f / top * h - 2, 4, 4); });
+  c.fillStyle = '#8fa39c';
+  c.font = '14px system-ui';
+  for (let f = 100; f < top; f += 100) {
+    const y = h - f / top * h;
+    c.fillRect(44, y, w, 0.5);
+    c.fillText(f + ' Hz', 4, y + 5);
+  }
+}
+
+function listen(ctx, stream) {
+  const source = ctx.createMediaStreamSource(stream);
+  const node = ctx.createScriptProcessor(1024, 1, 1);
+  const rate = ctx.sampleRate;
+  const skip = Math.round(rate * 0.03), want = Math.round(rate * 0.35);
+  let floor = 0.005, buf = null, filled = 0, wait = 0, since = 0;
+  const recent = new Float32Array(Math.round(rate * 0.25));
+
+  node.onaudioprocess = e => {
+    const x = e.inputBuffer.getChannelData(0);
+    let sq = 0;
+    for (const v of x) sq += v * v;
+    const rms = Math.sqrt(sq / x.length);
+    $('level').style.width = Math.min(100, Math.sqrt(rms) * 200) + '%';
+
+    recent.copyWithin(0, x.length);
+    recent.set(x, recent.length - x.length);
+    since += x.length;
+    if (since >= rate * 0.04) { since = 0; live(recent, rate); }
+
+    if (wait > 0) { wait -= x.length; return; }
+    if (!buf) {
+      // A pluck is a sudden jump well above the room noise.
+      if (rms > Math.max(0.01, floor * 4)) { buf = new Float32Array(skip + want); filled = 0; }
+      else floor = floor * 0.95 + rms * 0.05;
+    }
+    if (buf) {
+      const n = Math.min(x.length, buf.length - filled);
+      buf.set(x.subarray(0, n), filled);
+      filled += n;
+      if (filled === buf.length) {
+        const r = detectPitch(buf.subarray(skip), rate, 30, 600);
+        if (r) { readings = [r.hz, ...readings].slice(0, 6); show(); }
+        $('status').textContent = r ? 'Got it. Pluck again to confirm.' : 'Unclear. Move closer and pluck again.';
+        buf = null;
+        wait = rate * 0.4;
+      }
+    }
+  };
+  source.connect(node);
+  node.connect(ctx.destination); // output stays silent; needed for the callback to run
+}
+
+$('start').onclick = start;
+$('clear').onclick = () => { readings = []; history.length = 0; show(); };
+</script>
+</body>
+</html>
