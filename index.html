@@ -16,6 +16,9 @@
   canvas{width:100%;height:140px;margin-top:12px;background:#121917;border-radius:8px}
   button{font:inherit;font-size:1.1rem;border:0;border-radius:99px;padding:14px 32px;margin:8px 4px;background:#4dffa8;color:#05140c}
   button.alt{background:#1d2624;color:#e8efec}
+  label{display:block;color:#8fa39c;margin:8px}
+  input{width:1.2em;height:1.2em;vertical-align:-.2em;accent-color:#4dffa8}
+  [hidden]{display:none}
   #list{font-size:1.2rem;color:#8fa39c;margin-top:16px;line-height:1.8;font-variant-numeric:tabular-nums}
 </style>
 </head>
@@ -27,12 +30,15 @@
 <p id="status">Tap Start and allow the microphone.</p>
 <div id="meter"><div id="level"></div></div>
 <canvas id="graph" width="600" height="140"></canvas>
-<p><button id="start">Start</button><button id="clear" class="alt">Clear</button></p>
+<p><button id="start">Start</button><button id="undo" class="alt">Remove last</button><button id="clear" class="alt">Clear</button></p>
+<label><input id="auto" type="checkbox" checked> Stop after each reading</label>
 <div id="list"></div>
-<script src="pitch.js"></script>
+<script src="pitch.js?v=2"></script>
 <script>
 const $ = id => document.getElementById(id);
-let readings = [], running = false;
+let readings = [], session = null, starting = false;
+try { $('auto').checked = localStorage.getItem('belt-auto') !== 'off'; } catch {}
+$('auto').onchange = () => { try { localStorage.setItem('belt-auto', $('auto').checked ? 'on' : 'off'); } catch {} };
 
 function show() {
   if (!readings.length) { $('pluck').textContent = 'Last pluck: --'; $('list').textContent = ''; return; }
@@ -44,25 +50,51 @@ function show() {
 }
 
 async function start() {
-  if (running) return;
-  running = true;
-  let ctx;
+  if (starting || session) return;
+  starting = true;
+  let ctx, stream;
   try {
     // Phone voice processing would treat a pluck as noise and remove it, so switch it off.
-    const stream = await navigator.mediaDevices.getUserMedia({
+    stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
     });
     ctx = new AudioContext();
     await ctx.resume();
+    session = { ctx, stream };
+    history.length = 0;
     listen(ctx, stream);
-    $('start').hidden = true;
+    $('start').textContent = 'Pause';
+    $('unit').textContent = 'Hz right now';
     $('status').textContent = 'Listening. Pluck the belt.';
-    navigator.wakeLock?.request('screen').catch(() => {});
+    navigator.wakeLock?.request('screen').then(lock => {
+      if (session) session.lock = lock; else lock.release();
+    }).catch(() => {});
   } catch (e) {
-    running = false;
+    stream?.getTracks().forEach(t => t.stop());
     ctx?.close();
+    session = null;
     $('status').textContent = 'Could not open the microphone: ' + e.message;
   }
+  starting = false;
+}
+
+// Really turn the microphone off, not just ignore it.
+function stop(label, message) {
+  if (!session) return;
+  session.node.onaudioprocess = null;
+  session.stream.getTracks().forEach(t => t.stop());
+  session.ctx.close();
+  session.lock?.release();
+  session = null;
+  $('start').textContent = label;
+  $('status').textContent = message;
+  $('level').style.width = '0';
+}
+
+function pause() {
+  stop('Resume', 'Paused. The microphone is off.');
+  $('hz').textContent = '--';
+  $('unit').textContent = 'paused';
 }
 
 const history = [];
@@ -87,12 +119,25 @@ function live(samples, rate) {
   }
 }
 
+function captured(hz) {
+  readings = [hz, ...readings].slice(0, 6);
+  show();
+  navigator.vibrate?.(80);
+  if ($('auto').checked) {
+    stop('Measure again', 'Got it. The microphone is off.');
+    $('hz').textContent = hz.toFixed(1);
+    $('unit').textContent = 'Hz measured';
+  } else $('status').textContent = 'Got it. Pluck again to confirm.';
+}
+
 function listen(ctx, stream) {
   const source = ctx.createMediaStreamSource(stream);
   const node = ctx.createScriptProcessor(1024, 1, 1);
   const rate = ctx.sampleRate;
   const skip = Math.round(rate * 0.03), want = Math.round(rate * 0.35);
-  let floor = 0.005, buf = null, filled = 0, wait = 0, since = 0;
+  session.node = node;
+  // Ignore the first moment so the tap on the screen is not taken for a pluck.
+  let floor = 0.005, buf = null, filled = 0, wait = rate * 0.3, since = 0;
   const recent = new Float32Array(Math.round(rate * 0.25));
 
   node.onaudioprocess = e => {
@@ -119,10 +164,11 @@ function listen(ctx, stream) {
       filled += n;
       if (filled === buf.length) {
         const r = detectPitch(buf.subarray(skip), rate, 30, 600);
-        if (r) { readings = [r.hz, ...readings].slice(0, 6); show(); }
-        $('status').textContent = r ? 'Got it. Pluck again to confirm.' : 'Unclear. Move closer and pluck again.';
         buf = null;
         wait = rate * 0.4;
+        // Only keep a clean note, so bumps and voices are less likely to count.
+        if (r && r.clarity > 0.7) captured(r.hz);
+        else $('status').textContent = 'Unclear. Move closer and pluck again.';
       }
     }
   };
@@ -130,8 +176,18 @@ function listen(ctx, stream) {
   node.connect(ctx.destination); // output stays silent; needed for the callback to run
 }
 
-$('start').onclick = start;
-$('clear').onclick = () => { readings = []; history.length = 0; show(); };
+function reset(message) {
+  show();
+  if (!session) { $('hz').textContent = '--'; $('unit').textContent = 'Hz'; $('status').textContent = message; }
+}
+$('start').onclick = () => session ? pause() : start();
+$('undo').onclick = () => { readings.shift(); reset('Removed the last reading.'); };
+$('clear').onclick = () => {
+  readings = []; history.length = 0;
+  $('graph').getContext('2d').clearRect(0, 0, 600, 140);
+  reset('Cleared.');
+};
+document.addEventListener('visibilitychange', () => { if (document.hidden && session) pause(); });
 </script>
 </body>
 </html>
